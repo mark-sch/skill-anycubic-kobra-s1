@@ -1,0 +1,17 @@
+{
+  "name": "skill-anycubic-kobra-s1",
+  "version": "0.1.0",
+  "description": "LAN control workflow and CLI for the Anycubic Kobra S1 3D printer",
+  "keywords": [
+    "3d-printing",
+    "anycubic",
+    "kobra-s1",
+    "klipper",
+    "mqtt",
+    "kimi-skill"
+  ],
+  "author": "mark-sch",
+  "homepage": "https://github.com/mark-sch/skill-anycubic-kobra-s1",
+  "license": "MIT",
+  "skills": "./skills/"
+}

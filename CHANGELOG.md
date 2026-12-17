@@ -1,0 +1,11 @@
+# Changelog
+
+## 0.1.0
+
+- Added a Kimi Code plugin manifest and a reusable `anycubic-kobra-s1` skill.
+- Added English CLI commands for printer status and stored-file listing.
+- Added direct LAN start of a stored file with explicit ACE slot mapping.
+- Added transfer of a local G-code or sliced G-code.3MF file through a temporary
+  one-file HTTP server.
+- Added busy-printer, unloaded-slot, and missing-file safety gates.
+- Added English help, error messages, documentation, and unit tests.

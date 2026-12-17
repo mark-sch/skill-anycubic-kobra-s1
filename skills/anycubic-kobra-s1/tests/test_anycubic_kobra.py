@@ -1,0 +1,249 @@
+import argparse
+import hashlib
+import tempfile
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+import anycubic_kobra as k
+
+
+class FakeServer:
+    def __init__(self):
+        self.shutdown_called = False
+        self.close_called = False
+
+    def shutdown(self):
+        self.shutdown_called = True
+
+    def server_close(self):
+        self.close_called = True
+
+
+class FakeClient:
+    def __init__(self, state="free", filename=None):
+        self.host = "127.0.0.1"
+        self.info = {"state": state}
+        self.start_data = None
+        self.ace = {
+            "multi_color_box": [{
+                "id": 0,
+                "slots": [{
+                    "index": 0,
+                    "status": 5 if state == "free" else 4,
+                    "type": "PETG",
+                    "color": [33, 39, 33],
+                }],
+            }]
+        }
+        self.files = {
+            "records": [
+                {"is_dir": False, "filename": filename or "example.gcode"}
+            ] if state == "free" else []
+        }
+
+    def query_and_wait(self, report_type, action="query", data=None, attribute=None,
+                       timeout=20, poll=5):
+        if report_type == "info":
+            return self.info
+        if report_type == "multiColorBox":
+            return self.ace
+        if report_type == "file":
+            return self.files
+        raise AssertionError(f"unexpected query: {report_type}")
+
+    def ensure_free(self):
+        if self.info.get("state") != "free":
+            raise k.KobraError("The printer is not free")
+
+    def start_and_monitor(self, data, timeout):
+        self.start_data = data
+
+
+class ColorTests(unittest.TestCase):
+    def test_accepts_rgb_triplet(self):
+        self.assertEqual(k.parse_color("242,117,78"), [242, 117, 78])
+
+    def test_rejects_value_outside_range(self):
+        with self.assertRaises(ValueError):
+            k.parse_color("256,0,0")
+
+    def test_rejects_incomplete_triplet(self):
+        with self.assertRaises(ValueError):
+            k.parse_color("242,117")
+
+
+class SlotTests(unittest.TestCase):
+    def setUp(self):
+        self.ace = {
+            "multi_color_box": [{
+                "slots": [
+                    {"index": 0, "status": 5, "color": [1, 2, 3]},
+                    {"index": 1, "status": 4, "color": [4, 5, 6]},
+                ]
+            }]
+        }
+
+    def test_selects_loaded_slot(self):
+        self.assertEqual(k.select_slot(self.ace, 1)["index"], 0)
+
+    def test_rejects_unloaded_slot(self):
+        with self.assertRaisesRegex(ValueError, "not loaded"):
+            k.select_slot(self.ace, 2)
+
+    def test_rejects_missing_slot(self):
+        with self.assertRaisesRegex(ValueError, "does not exist"):
+            k.select_slot(self.ace, 9)
+
+
+class MaterialTests(unittest.TestCase):
+    def test_reads_paint_info(self):
+        text = (
+            "; paint_info = "
+            '[{"material_type":"PETG-CF","paint_color":[242,117,78],'
+            '"paint_index":0}]'
+        )
+        self.assertEqual(k.paint_from_text(text), ("PETG-CF", [242, 117, 78]))
+
+    def test_reads_plain_filament_type(self):
+        self.assertEqual(k.paint_from_text("; filament_type = PETG"), ("PETG", None))
+
+    def test_read_material_from_slice_3mf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "model.gcode.3mf"
+            with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+                archive.writestr("Metadata/plate_1.gcode", "; filament_type = PETG-CF\n")
+            self.assertEqual(k.resolve_material(path, None), ("PETG-CF", None))
+
+
+class StartPayloadTests(unittest.TestCase):
+    def test_start_payload_uses_storage_and_one_based_slot(self):
+        data = k.build_start_data(
+            "model.gcode",
+            3,
+            "PETG-CF",
+            [242, 117, 78],
+            [33, 39, 33],
+            {},
+        )
+        self.assertEqual(data["filetype"], 1)
+        self.assertEqual(data["filename"], "model.gcode")
+        self.assertEqual(data["filepath"], "/")
+        self.assertEqual(data["taskid"], "-1")
+        self.assertEqual(data["project_type"], 1)
+        self.assertEqual(
+            data["ams_settings"]["ams_box_mapping"],
+            [{
+                "paint_index": 0,
+                "ams_index": 2,
+                "paint_color": [242, 117, 78],
+                "ams_color": [33, 39, 33],
+                "material_type": "PETG-CF",
+            }],
+        )
+
+    def test_send_payload_uses_local_http_source(self):
+        data = k.build_start_data(
+            "model.gcode",
+            1,
+            "PETG-CF",
+            [242, 117, 78],
+            [33, 39, 33],
+            {"filetype": 0, "url": "http://127.0.0.1:8080/model.gcode"},
+        )
+        self.assertEqual(data["filetype"], 0)
+        self.assertEqual(data["url"], "http://127.0.0.1:8080/model.gcode")
+
+
+class SafetyGateTests(unittest.TestCase):
+    def test_ensure_free_accepts_idle_printer(self):
+        client = k.LanClient.__new__(k.LanClient)
+        client.query_and_wait = lambda *args, **kwargs: {"state": "free"}
+        client.ensure_free()
+
+    def test_ensure_free_rejects_busy_printer(self):
+        client = k.LanClient.__new__(k.LanClient)
+        client.query_and_wait = lambda *args, **kwargs: {
+            "state": "busy",
+            "project": {"filename": "running.gcode"},
+        }
+        with self.assertRaisesRegex(k.KobraError, "running.gcode"):
+            client.ensure_free()
+
+    def test_start_refuses_unknown_printer_file(self):
+        client = FakeClient(state="free", filename="other.gcode")
+        args = argparse.Namespace(filename="missing.gcode", slot=1, material="PETG",
+                                 paint_color=None, timeout=1)
+        with self.assertRaisesRegex(k.KobraError, "not available"):
+            k.run_start(client, args)
+        self.assertIsNone(client.start_data)
+
+    def test_send_refuses_busy_before_local_transfer(self):
+        client = FakeClient(state="busy")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "model.gcode"
+            path.write_text("; filament_type = PETG\n")
+            args = argparse.Namespace(file=path, slot=1, material=None,
+                                      paint_color=None, timeout=1)
+            with self.assertRaisesRegex(k.KobraError, "not free"):
+                k.run_send(client, args)
+            self.assertIsNone(client.start_data)
+
+
+class SendTransferTests(unittest.TestCase):
+    def test_serves_only_requested_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            allowed = directory / "model.gcode"
+            denied = directory / "secret.txt"
+            allowed.write_bytes(b"; filament_type = PETG\n")
+            denied.write_bytes(b"do not serve\n")
+            server = k.serve_file(allowed, "127.0.0.1")
+            try:
+                with urllib.request.urlopen(server.url, timeout=5) as response:
+                    self.assertEqual(response.read(), allowed.read_bytes())
+                other_url = f"http://{server.host}:{server.port}/{denied.name}"
+                try:
+                    urllib.request.urlopen(other_url, timeout=5)
+                except urllib.error.HTTPError as error:
+                    error.close()
+                    self.assertEqual(error.code, 404)
+                else:
+                    self.fail("The unlisted file was served")
+            finally:
+                server.close()
+
+    def test_send_builds_transfer_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "model.gcode"
+            path.write_bytes(b"; filament_type = PETG\n")
+            content = path.read_bytes()
+            server = type("Server", (), {
+                "url": "http://127.0.0.1:8080/model.gcode",
+                "close": lambda self: None,
+            })()
+            original_serve_file = k.serve_file
+            k.serve_file = lambda file_path, address: server
+            client = FakeClient()
+            try:
+                args = argparse.Namespace(file=path, slot=1, material=None,
+                                          paint_color=None, timeout=1)
+                k.run_send(client, args)
+            finally:
+                k.serve_file = original_serve_file
+            self.assertEqual(client.start_data["filetype"], 0)
+            self.assertEqual(client.start_data["url"], server.url)
+            self.assertEqual(client.start_data["md5"], hashlib.md5(
+                content, usedforsecurity=False
+            ).hexdigest())
+            self.assertEqual(client.start_data["filesize"], len(content))
+
+
+if __name__ == "__main__":
+    unittest.main()

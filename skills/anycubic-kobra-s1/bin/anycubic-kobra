@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+
+skill_dir="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+plugin_root="$(CDPATH= cd -- "${skill_dir}/../.." && pwd)"
+
+while IFS= read -r venv; do
+    [ -n "${venv}" ] || continue
+    python="${venv}/bin/python"
+    if [ -x "${python}" ]; then
+        exec "${python}" "${skill_dir}/lib/anycubic_kobra.py" "$@"
+    fi
+done <<EOF
+${ANYCUBIC_KOBRA_VENV:-}
+${HOME:+${HOME}/.local/share/anycubic-kobra/venv}
+${skill_dir}/.venv
+${plugin_root}/.venv
+EOF
+
+printf '%s\n' "No compatible Python environment was found." >&2
+printf '%s\n' "Run: python3 -m venv ~/.local/share/anycubic-kobra/venv" >&2
+printf '%s\n' "Then: ~/.local/share/anycubic-kobra/venv/bin/pip install -r ${skill_dir}/requirements.txt" >&2
+exit 1

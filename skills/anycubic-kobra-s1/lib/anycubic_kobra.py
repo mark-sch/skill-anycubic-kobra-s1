@@ -1,0 +1,492 @@
+#!/usr/bin/env python3
+
+import argparse
+import base64
+import hashlib
+import http.server
+import json
+import os
+import random
+import re
+import socket
+import ssl
+import string
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+import paho.mqtt.client as mqtt
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+
+class KobraError(RuntimeError):
+    """A safe, printer-related failure intended for end users."""
+
+
+def parse_color(value):
+    try:
+        color = [int(part.strip()) for part in value.split(",")]
+    except ValueError as exc:
+        raise ValueError("Color must use the R,G,B format") from exc
+    if len(color) != 3 or any(component < 0 or component > 255 for component in color):
+        raise ValueError("Color must contain three values from 0 to 255")
+    return color
+
+
+def color_argument(value):
+    try:
+        return parse_color(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def positive_slot(value):
+    slot = int(value)
+    if slot < 1:
+        raise argparse.ArgumentTypeError("Slot numbers start at 1")
+    return slot
+
+
+def select_slot(ace_data, slot_number):
+    boxes = ace_data.get("multi_color_box", [])
+    if not boxes:
+        raise ValueError("No ACE unit was reported")
+    slots = boxes[0].get("slots", [])
+    slot = next((item for item in slots if item.get("index") == slot_number - 1), None)
+    if slot is None:
+        raise ValueError(f"ACE slot {slot_number} does not exist")
+    if slot.get("status") != 5:
+        raise ValueError(f"ACE slot {slot_number} is not loaded")
+    return slot
+
+
+def paint_from_text(text):
+    match = re.search(r"^; paint_info\s*=\s*(\[.*\])\s*$", text, re.MULTILINE)
+    if match:
+        paint = json.loads(match.group(1))[0]
+        return paint["material_type"], paint.get("paint_color")
+    match = re.search(r"^; filament_type\s*=\s*([^\s]+)\s*$", text, re.MULTILINE)
+    if match:
+        return match.group(1), None
+    raise ValueError("Material could not be detected; pass --material")
+
+
+def build_start_data(filename, slot_number, material, paint_color, ams_color, source):
+    data = {
+        "taskid": "-1",
+        "filename": filename,
+        "filepath": "/",
+        "filetype": 1,
+        "file_key": "",
+        "file_name": "",
+        "project_type": 1,
+        "task_settings": {"ai_detect": 0, "camera_timelapse": 0},
+        "ams_settings": {
+            "use_ams": True,
+            "ams_box_mapping": [{
+                "paint_index": 0,
+                "ams_index": slot_number - 1,
+                "paint_color": paint_color,
+                "ams_color": ams_color,
+                "material_type": material,
+            }],
+        },
+    }
+    data.update(source)
+    return data
+
+
+def route_address(remote_host):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.connect((remote_host, 18910))
+        return sock.getsockname()[0]
+
+
+@dataclass
+class FileServer:
+    host: str
+    port: int
+    url: str
+    _server: http.server.ThreadingHTTPServer
+    _thread: threading.Thread
+
+    def close(self):
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
+
+
+def serve_file(path, address):
+    target = path.resolve()
+
+    class SingleFileHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def do_GET(self):
+            requested = urllib.parse.unquote(
+                urllib.parse.urlparse(self.path).path
+            ).lstrip("/")
+            if requested != target.name:
+                self.send_error(404, "File not found")
+                return
+            content = target.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(content)
+
+    server = http.server.ThreadingHTTPServer((address, 0), SingleFileHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://{address}:{server.server_address[1]}/{urllib.parse.quote(target.name)}"
+    return FileServer(address, server.server_address[1], url, server, thread)
+
+
+class LanClient:
+    def __init__(self, host):
+        self.host = host
+        self.condition = threading.Condition()
+        self.info = None
+        self.ace = None
+        self.files = None
+        self.last_print = None
+        self.client = None
+        self.model_id = None
+        self.device_id = None
+        self.base_topic = None
+
+    @staticmethod
+    def _request(url, method="GET"):
+        request = urllib.request.Request(url, method=method)
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.load(response)
+
+    def connect(self):
+        discovery = self._request(f"http://{self.host}:18910/info")
+        if discovery.get("ctrlType") != "lan":
+            raise KobraError("LAN mode is not enabled on the printer")
+
+        token = discovery["token"]
+        timestamp = int(time.time() * 1000)
+        rng = random.SystemRandom()
+        nonce = "".join(rng.choice(string.ascii_letters + string.digits) for _ in range(6))
+        client_id = "".join(rng.choice(string.ascii_uppercase + string.digits) for _ in range(32))
+        keyed = hashlib.md5(token[:16].encode(), usedforsecurity=False).hexdigest()
+        signature = hashlib.md5(
+            (keyed + str(timestamp) + nonce).encode(), usedforsecurity=False
+        ).hexdigest()
+        control_url = (
+            f"{discovery['ctrlInfoUrl']}?ts={timestamp}&nonce={nonce}"
+            f"&sign={signature}&did={client_id}"
+        )
+        control = self._request(control_url, "POST")
+        if control.get("code") != 200:
+            raise KobraError("The signed LAN authentication request was rejected")
+
+        iv = control["data"]["token"].encode()[:16].ljust(16, b"\0")
+        decryptor = Cipher(algorithms.AES(token[16:].encode()), modes.CBC(iv)).decryptor()
+        padded = decryptor.update(base64.b64decode(control["data"]["info"])) + decryptor.finalize()
+        if not padded or padded[-1] > 16:
+            raise KobraError("The LAN authentication data could not be decrypted")
+        broker = json.loads(padded[:-padded[-1]].decode())
+        broker_url = urllib.parse.urlparse(broker["broker"])
+        self.model_id = str(discovery["modelId"])
+        self.device_id = broker["deviceId"]
+        self.base_topic = (
+            f"anycubic/anycubicCloud/v1/web/printer/{self.model_id}/{self.device_id}"
+        )
+
+        self.client = mqtt.Client(
+            callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
+            protocol=mqtt.MQTTv311,
+        )
+        self.client.username_pw_set(broker["username"], broker["password"])
+        self.client.tls_set(cert_reqs=ssl.CERT_NONE)
+        self.client.tls_insecure_set(True)
+        self.client.on_connect = self._on_connect
+        self.client.on_message = self._on_message
+        self.client.connect(broker_url.hostname, broker_url.port or 9883, keepalive=30)
+        self.client.loop_start()
+
+    def _on_connect(self, client, userdata, flags, reason_code, properties):
+        if reason_code == 0:
+            client.subscribe(
+                f"anycubic/anycubicCloud/v1/printer/public/{self.model_id}/"
+                f"{self.device_id}/#"
+            )
+
+    def _on_message(self, client, userdata, message):
+        try:
+            report = json.loads(message.payload)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return
+        report_type = report.get("type")
+        data = report.get("data")
+        with self.condition:
+            if report_type == "info" and isinstance(data, dict):
+                self.info = data
+            elif report_type == "multiColorBox" and isinstance(data, dict):
+                self.ace = data
+            elif report_type == "file" and isinstance(data, dict):
+                self.files = data
+            elif report_type == "print":
+                self.last_print = report
+            self.condition.notify_all()
+
+    def query(self, report_type, action="query", data=None):
+        if self.client is None:
+            raise KobraError("The printer connection is not open")
+        payload = {"type": report_type, "action": action, "data": data or {}}
+        self.client.publish(f"{self.base_topic}/{report_type}", json.dumps(payload))
+
+    def query_and_wait(self, report_type, action="query", data=None, attribute=None,
+                       timeout=20, poll=5):
+        attribute = attribute or report_type
+        with self.condition:
+            setattr(self, attribute, None)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.query(report_type, action, data)
+            with self.condition:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.condition.wait(min(poll, remaining))
+                value = getattr(self, attribute)
+            if value is not None:
+                return value
+        raise KobraError(f"Timed out while querying: {attribute}")
+
+    def ensure_free(self):
+        info = self.query_and_wait("info")
+        if info.get("state") != "free":
+            project = info.get("project") or {}
+            name = project.get("filename", "unknown")
+            raise KobraError(f"The printer is not free; active file: {name}")
+
+    def start_and_monitor(self, data, timeout):
+        self.last_print = None
+        payload = {
+            "type": "print",
+            "action": "start",
+            "timestamp": int(time.time() * 1000),
+            "msgid": str(uuid.uuid4()),
+            "data": data,
+        }
+        self.client.publish(f"{self.base_topic}/print", json.dumps(payload), qos=1)
+        mapping = data["ams_settings"]["ams_box_mapping"][0]
+        print(
+            f"Sent one start command: {data['filename']}, ACE slot "
+            f"{mapping['ams_index'] + 1}"
+        )
+        deadline = time.monotonic() + timeout
+        last_state = None
+        while time.monotonic() < deadline:
+            with self.condition:
+                self.condition.wait(5)
+                report = self.last_print
+                info = self.info
+            if report and report.get("action") == "start":
+                state = report.get("state")
+                code = report.get("code")
+                current = (state, code)
+                if current != last_state:
+                    print(json.dumps({
+                        "state": state,
+                        "code": code,
+                        "message": report.get("msg"),
+                    }))
+                    last_state = current
+                if code not in (None, 200):
+                    raise KobraError(
+                        f"The printer rejected the start: {code} {report.get('msg', '')}"
+                    )
+            project = (info or {}).get("project") or {}
+            if project.get("filename") == data["filename"]:
+                state = project.get("state")
+                current = (state, project.get("curr_layer"), project.get("total_layers"))
+                if current != last_state:
+                    print(json.dumps({
+                        "state": state,
+                        "layer": project.get("curr_layer"),
+                        "total_layers": project.get("total_layers"),
+                    }))
+                    last_state = current
+                if state == "printing":
+                    return project
+            self.query("info")
+        raise KobraError(f"No printing status was received within {timeout} seconds")
+
+    def close(self):
+        if self.client is not None:
+            self.client.disconnect()
+            self.client.loop_stop()
+
+
+def print_status(client):
+    info = client.query_and_wait("info")
+    ace = client.query_and_wait("multiColorBox", "getInfo", attribute="ace")
+    print(json.dumps({
+        "model": info.get("model"),
+        "firmware": info.get("version"),
+        "state": info.get("state"),
+        "temperatures": info.get("temp"),
+        "project": info.get("project"),
+    }, ensure_ascii=False, indent=2))
+    for box in ace.get("multi_color_box", []):
+        slots = [{
+            "slot": slot.get("index", 0) + 1,
+            "material": slot.get("type"),
+            "loaded": slot.get("status") == 5,
+            "color": slot.get("color"),
+        } for slot in box.get("slots", [])]
+        print(json.dumps({"ace": box.get("id"), "slots": slots}, ensure_ascii=False, indent=2))
+
+
+def print_files(client):
+    files = client.query_and_wait(
+        "file",
+        "listLocal",
+        {"path": "/", "keyword": "", "page_num": 1, "page_size": 20},
+        attribute="files",
+    )
+    for record in files.get("records", []):
+        if not record.get("is_dir"):
+            print(f"{record.get('size', 0):>10}  {record.get('filename', '')}")
+
+
+def read_print_text(path):
+    if path.name.lower().endswith(".3mf"):
+        with zipfile.ZipFile(path) as archive:
+            names = sorted(
+                name for name in archive.namelist()
+                if re.fullmatch(r"Metadata/plate_\d+\.gcode", name)
+            )
+            if not names:
+                raise KobraError("The 3MF does not contain sliced G-code")
+            return archive.read(names[0]).decode("utf-8", errors="replace")
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def resolve_material(path, override):
+    if override:
+        return override, None
+    return paint_from_text(read_print_text(path))
+
+
+def run_start(client, args):
+    client.ensure_free()
+    ace = client.query_and_wait("multiColorBox", "getInfo", attribute="ace")
+    files = client.query_and_wait(
+        "file",
+        "listLocal",
+        {"path": "/", "keyword": "", "page_num": 1, "page_size": 20},
+        attribute="files",
+    )
+    slot = select_slot(ace, args.slot)
+    stored = {record.get("filename") for record in files.get("records", [])}
+    if args.filename not in stored:
+        raise KobraError("The file is not available in printer storage")
+    paint_color = args.paint_color or slot.get("color") or [255, 255, 255]
+    data = build_start_data(
+        args.filename, args.slot, args.material, paint_color, slot.get("color"), {}
+    )
+    client.start_and_monitor(data, args.timeout)
+
+
+def run_send(client, args):
+    path = args.file.resolve()
+    if not path.is_file():
+        raise KobraError(f"File not found: {path}")
+    client.ensure_free()
+    ace = client.query_and_wait("multiColorBox", "getInfo", attribute="ace")
+    slot = select_slot(ace, args.slot)
+    material, detected_color = resolve_material(path, args.material)
+    paint_color = args.paint_color or detected_color or slot.get("color") or [255, 255, 255]
+    content = path.read_bytes()
+    server = serve_file(path, route_address(client.host))
+    try:
+        source = {
+            "url": server.url,
+            "md5": hashlib.md5(content, usedforsecurity=False).hexdigest(),
+            "filesize": len(content),
+            "filetype": 0,
+        }
+        data = build_start_data(
+            path.name, args.slot, material, paint_color, slot.get("color"), source
+        )
+        client.start_and_monitor(data, args.timeout)
+    finally:
+        server.close()
+
+
+def resolve_host(args):
+    host = args.host or os.environ.get("ANYCUBIC_KOBRA_HOST")
+    if not host:
+        raise KobraError(
+            "No printer host was configured. Use --host or ANYCUBIC_KOBRA_HOST."
+        )
+    return host
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="anycubic-kobra",
+        description="Control an Anycubic Kobra S1 over its local LAN mode",
+    )
+    parser.add_argument("--host", help="Printer IP or hostname (overrides ANYCUBIC_KOBRA_HOST)")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("status", help="Read printer, temperature, job, and ACE status")
+    commands.add_parser("files", help="List G-code files stored on the printer")
+    for name, help_text in (
+        ("start", "Start a file already stored on the printer"),
+        ("send", "Transfer a local G-code file and start it"),
+    ):
+        command = commands.add_parser(name, help=help_text)
+        if name == "start":
+            command.add_argument("filename", help="Exact filename returned by files")
+        else:
+            command.add_argument("file", type=Path, help="Local .gcode or sliced .gcode.3mf file")
+        command.add_argument("--slot", type=positive_slot, required=True,
+                             help="Loaded ACE slot, numbered from 1")
+        command.add_argument("--material", required=name == "start",
+                             help="Filament material, for example PETG-CF")
+        command.add_argument("--paint-color", type=color_argument,
+                             help="Model color as R,G,B")
+        command.add_argument("--timeout", type=int, default=120,
+                             help="Seconds to wait for printing state")
+    return parser
+
+
+def main():
+    args = build_parser().parse_args()
+    client = LanClient(resolve_host(args))
+    try:
+        client.connect()
+        if args.command == "status":
+            print_status(client)
+        elif args.command == "files":
+            print_files(client)
+        elif args.command == "start":
+            run_start(client, args)
+        elif args.command == "send":
+            run_send(client, args)
+    except (KobraError, OSError, ValueError, KeyError, json.JSONDecodeError,
+            urllib.error.URLError) as exc:
+        raise SystemExit(f"Error: {exc}") from None
+    finally:
+        client.close()
+
+
+if __name__ == "__main__":
+    main()
