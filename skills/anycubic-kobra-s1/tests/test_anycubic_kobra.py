@@ -276,14 +276,14 @@ class StatusOutputTests(unittest.TestCase):
 
 class DryingTests(unittest.TestCase):
     def test_builds_ace_pro_start_payload(self):
-        data = k.build_drying_data(0, 55, 24, 1)
+        data = k.build_drying_data(0, 55, 240, 1)
         self.assertEqual(data, {
             "multi_color_box": [{
                 "id": 0,
                 "drying_status": {
                     "status": 1,
                     "target_temp": 55,
-                    "duration": 24,
+                    "duration": 240,
                     "remain_time": None,
                 },
             }]
@@ -291,11 +291,11 @@ class DryingTests(unittest.TestCase):
 
     def test_rejects_temperature_above_ace_pro_limit(self):
         with self.assertRaisesRegex(ValueError, "exceeds ACE Pro maximum"):
-            k.build_drying_data(0, 60, 6, 1)
+            k.build_drying_data(0, 60, 60, 1)
 
     def test_rejects_duration_above_limit(self):
         with self.assertRaisesRegex(ValueError, "24-hour limit"):
-            k.build_drying_data(0, 55, 48, 1)
+            k.build_drying_data(0, 55, 25 * 60, 1)
 
     def test_run_dry_refuses_active_program(self):
         class DryClient(FakeClient):
@@ -312,7 +312,7 @@ class DryingTests(unittest.TestCase):
                 self.command_payload = (action, data)
 
         client = DryClient()
-        args = argparse.Namespace(slot=1, temperature=55, duration=24)
+        args = argparse.Namespace(slot=1, temperature=55, hours=4)
         with contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(k.KobraError, "drying program is already active"):
                 k.run_dry(client, args)
@@ -333,12 +333,12 @@ class DryingTests(unittest.TestCase):
                 self.command = (action, data)
 
         client = DryClient()
-        args = argparse.Namespace(slot=1, temperature=55, duration=24)
+        args = argparse.Namespace(slot=1, temperature=55, hours=4)
         with contextlib.redirect_stdout(io.StringIO()):
             k.run_dry(client, args)
         self.assertEqual(client.command[0], "setDry")
         self.assertEqual(client.command[1]["multi_color_box"][0]["drying_status"]["target_temp"], 55)
-        self.assertEqual(client.command[1]["multi_color_box"][0]["drying_status"]["duration"], 24)
+        self.assertEqual(client.command[1]["multi_color_box"][0]["drying_status"]["duration"], 240)
 
 
 if __name__ == "__main__":

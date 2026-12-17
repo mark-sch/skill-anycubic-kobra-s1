@@ -33,7 +33,7 @@ Commands:
 "${KIMI_SKILL_DIR}/bin/anycubic-kobra" --host "$ANYCUBIC_KOBRA_HOST" files
 "${KIMI_SKILL_DIR}/bin/anycubic-kobra" --host "$ANYCUBIC_KOBRA_HOST" start FILE.gcode --slot 1 --material PETG-CF
 "${KIMI_SKILL_DIR}/bin/anycubic-kobra" --host "$ANYCUBIC_KOBRA_HOST" send FILE.gcode --slot 1
-"${KIMI_SKILL_DIR}/bin/anycubic-kobra" --host "$ANYCUBIC_KOBRA_HOST" dry --slot 1 --temperature 55 --duration 24
+"${KIMI_SKILL_DIR}/bin/anycubic-kobra" --host "$ANYCUBIC_KOBRA_HOST" dry --slot 1 --temperature 55 --hours 24
 ```
 
 For a file already stored on the printer, prefer `start`. For a local file, use

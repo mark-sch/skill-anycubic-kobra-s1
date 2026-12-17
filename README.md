@@ -59,7 +59,7 @@ export ANYCUBIC_KOBRA_HOST=192.168.0.10
 "$CLI" files
 "$CLI" start model.gcode --slot 1 --material PETG-CF
 "$CLI" send model.gcode --slot 1
-"$CLI" dry --slot 1 --temperature 55 --duration 24
+"$CLI" dry --slot 1 --temperature 55 --hours 24
 ```
 
 ## Requirements

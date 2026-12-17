@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Changed the drying command to an explicit `--hours` argument.
+- Fixed conversion from user hours to the printer protocol's minute-based
+  `duration` field.
+
 ## 0.2.0
 
 - Added the `dry` command for an ACE Pro drying cycle.

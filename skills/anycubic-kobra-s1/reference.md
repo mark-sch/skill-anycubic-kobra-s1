@@ -44,8 +44,11 @@ Shows:
 ### Start ACE Pro drying
 
 ```bash
-"${KIMI_SKILL_DIR}/bin/anycubic-kobra" dry --slot 1 --temperature 55 --duration 24
+"${KIMI_SKILL_DIR}/bin/anycubic-kobra" dry --slot 1 --temperature 55 --hours 24
 ```
+
+The CLI argument is in hours. The Anycubic LAN payload field `duration` is
+minutes, so 4 hours is transmitted as 240.
 
 The ACE Pro's documented maximum is 55°C and 24 hours. The CLI validates the
 slot but the documented LAN payload selects the ACE box, not an individual

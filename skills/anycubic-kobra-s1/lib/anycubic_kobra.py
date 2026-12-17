@@ -31,26 +31,26 @@ class KobraError(RuntimeError):
 
 
 ACE_PRO_MAX_TEMPERATURE = 55
-ACE_PRO_MAX_DURATION = 24
+ACE_PRO_MAX_DURATION_MINUTES = 24 * 60
 
 
-def build_drying_data(box_id, temperature, duration, status):
+def build_drying_data(box_id, temperature, duration_minutes, status):
     if status not in (0, 1):
         raise ValueError("Drying status must be 0 (stop) or 1 (start)")
     if status == 0:
         target = 0
-        hours = 0
+        duration = 0
     else:
         target = int(temperature)
-        hours = int(duration)
+        duration = int(duration_minutes)
         if target < 35 or target > ACE_PRO_MAX_TEMPERATURE:
             raise ValueError(
                 f"Drying temperature {target} C exceeds ACE Pro maximum of "
                 f"{ACE_PRO_MAX_TEMPERATURE} C"
             )
-        if hours < 1 or hours > ACE_PRO_MAX_DURATION:
+        if duration < 1 or duration > ACE_PRO_MAX_DURATION_MINUTES:
             raise ValueError(
-                f"Drying duration {hours} h exceeds the 24-hour limit"
+                f"Drying duration {duration} minutes exceeds the 24-hour limit"
             )
     return {
         "multi_color_box": [{
@@ -58,7 +58,7 @@ def build_drying_data(box_id, temperature, duration, status):
             "drying_status": {
                 "status": status,
                 "target_temp": target,
-                "duration": hours,
+                "duration": duration,
                 "remain_time": None,
             },
         }]
@@ -80,6 +80,13 @@ def color_argument(value):
         return parse_color(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def positive_hours(value):
+    hours = int(value)
+    if hours < 1 or hours > 24:
+        raise argparse.ArgumentTypeError("Drying hours must be from 1 to 24")
+    return hours
 
 
 def positive_slot(value):
@@ -450,12 +457,14 @@ def run_dry(client, args):
     )
     if slot is None:
         raise KobraError(f"ACE slot {args.slot} does not exist")
-    data = build_drying_data(box.get("id", 0), args.temperature, args.duration, 1)
+    duration_minutes = int(args.hours) * 60
+    data = build_drying_data(box.get("id", 0), args.temperature, duration_minutes, 1)
     client.send_multi_color_box_command("setDry", data)
     status = data["multi_color_box"][0]["drying_status"]
     print(
         f"Sent one drying command: ACE {box.get('id', 0)}, slot {args.slot}, "
-        f"{status['target_temp']} C for {status['duration']} h"
+        f"{status['target_temp']} C for {status['duration']} minutes "
+        f"({args.hours} h)"
     )
 
 
@@ -526,14 +535,14 @@ def build_parser():
     dry = commands.add_parser(
         "dry",
         help=f"Start ACE Pro drying (max {ACE_PRO_MAX_TEMPERATURE} C, "
-             f"{ACE_PRO_MAX_DURATION} h)",
+             f"{ACE_PRO_MAX_DURATION_MINUTES // 60} h)",
     )
     dry.add_argument("--slot", type=positive_slot, required=True,
                      help="Slot to dry, numbered from 1")
     dry.add_argument("--temperature", type=int, required=True,
                      help=f"Drying temperature in Celsius, up to {ACE_PRO_MAX_TEMPERATURE}")
-    dry.add_argument("--duration", type=int, required=True,
-                     help=f"Drying duration in hours, up to {ACE_PRO_MAX_DURATION}")
+    dry.add_argument("--hours", type=positive_hours, required=True,
+                     help="Drying duration in hours, up to 24")
     for name, help_text in (
         ("start", "Start a file already stored on the printer"),
         ("send", "Transfer a local G-code file and start it"),
