@@ -37,6 +37,7 @@ Shows:
 - `free`, `busy`, or another state;
 - current and target nozzle and bed temperatures;
 - the active job, if any;
+- the last completed job, including filename, layer count, and finish state;
 - ACE boxes, slot numbers, material labels, colors, and loaded status.
 
 ### Files

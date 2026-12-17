@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- Added `last_project` to the read-only status output.
+- Added a regression test confirming that completed jobs remain visible after the
+  printer becomes free.
+
 ## 0.1.0
 
 - Added a Kimi Code plugin manifest and a reusable `anycubic-kobra-s1` skill.

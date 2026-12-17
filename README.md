@@ -8,7 +8,7 @@ access and it does not store short-lived printer credentials.
 
 ## Features
 
-- read-only printer status and ACE filament inspection;
+- read-only printer status, last finished job, and ACE filament inspection;
 - list stored print files;
 - start a stored file with an explicit ACE slot mapping;
 - transfer a local G-code file and start it without the manual “Open file”

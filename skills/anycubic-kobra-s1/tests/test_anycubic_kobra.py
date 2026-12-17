@@ -1,5 +1,7 @@
 import argparse
+import contextlib
 import hashlib
+import io
 import tempfile
 import unittest
 import urllib.error
@@ -243,6 +245,33 @@ class SendTransferTests(unittest.TestCase):
                 content, usedforsecurity=False
             ).hexdigest())
             self.assertEqual(client.start_data["filesize"], len(content))
+
+
+class StatusOutputTests(unittest.TestCase):
+    def test_status_includes_last_project(self):
+        class FakeStatusClient:
+            def query_and_wait(self, report_type, *args, **kwargs):
+                if report_type == "info":
+                    return {
+                        "model": "Anycubic Kobra S1",
+                        "firmware": "2.7.2.1",
+                        "state": "free",
+                        "temp": {},
+                        "project": None,
+                        "last_project": {
+                            "filename": "finished.gcode",
+                            "state": "finished",
+                            "curr_layer": 10,
+                            "total_layers": 10,
+                        },
+                    }
+                return {"multi_color_box": []}
+
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            k.print_status(FakeStatusClient())
+
+        self.assertIn('"last_project"', output.getvalue())
+        self.assertIn("finished.gcode", output.getvalue())
 
 
 if __name__ == "__main__":

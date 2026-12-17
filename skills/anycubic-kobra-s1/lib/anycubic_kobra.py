@@ -342,6 +342,7 @@ def print_status(client):
         "state": info.get("state"),
         "temperatures": info.get("temp"),
         "project": info.get("project"),
+        "last_project": info.get("last_project"),
     }, ensure_ascii=False, indent=2))
     for box in ace.get("multi_color_box", []):
         slots = [{
