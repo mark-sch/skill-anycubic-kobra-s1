@@ -38,7 +38,23 @@ Shows:
 - current and target nozzle and bed temperatures;
 - the active job, if any;
 - the last completed job, including filename, layer count, and finish state;
-- ACE boxes, slot numbers, material labels, colors, and loaded status.
+- ACE boxes, drying state, slot numbers, material labels, colors, and loaded
+  status.
+
+### Start ACE Pro drying
+
+```bash
+"${KIMI_SKILL_DIR}/bin/anycubic-kobra" dry --slot 1 --temperature 55 --duration 24
+```
+
+The ACE Pro's documented maximum is 55°C and 24 hours. The CLI validates the
+slot but the documented LAN payload selects the ACE box, not an individual
+slot. Drying may be started while printing is active on supported devices;
+do not assume this dries a specific compartment independently.
+
+If the filament has been exposed to air for a long period, 55°C for the maximum
+24 hours is the safest long run supported by this box. PETG-CF recommendations
+often specify higher temperatures, so the ACE Pro can only partially dry it.
 
 ### Files
 

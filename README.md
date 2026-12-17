@@ -13,6 +13,7 @@ access and it does not store short-lived printer credentials.
 - start a stored file with an explicit ACE slot mapping;
 - transfer a local G-code file and start it without the manual “Open file”
   workflow;
+- start ACE Pro drying within its documented 55°C and 24-hour limits;
 - safety gates that refuse to start while the printer is busy;
 - English help text, errors, examples, and tests.
 
@@ -58,6 +59,7 @@ export ANYCUBIC_KOBRA_HOST=192.168.0.10
 "$CLI" files
 "$CLI" start model.gcode --slot 1 --material PETG-CF
 "$CLI" send model.gcode --slot 1
+"$CLI" dry --slot 1 --temperature 55 --duration 24
 ```
 
 ## Requirements

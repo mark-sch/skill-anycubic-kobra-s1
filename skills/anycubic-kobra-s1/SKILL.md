@@ -33,11 +33,19 @@ Commands:
 "${KIMI_SKILL_DIR}/bin/anycubic-kobra" --host "$ANYCUBIC_KOBRA_HOST" files
 "${KIMI_SKILL_DIR}/bin/anycubic-kobra" --host "$ANYCUBIC_KOBRA_HOST" start FILE.gcode --slot 1 --material PETG-CF
 "${KIMI_SKILL_DIR}/bin/anycubic-kobra" --host "$ANYCUBIC_KOBRA_HOST" send FILE.gcode --slot 1
+"${KIMI_SKILL_DIR}/bin/anycubic-kobra" --host "$ANYCUBIC_KOBRA_HOST" dry --slot 1 --temperature 55 --duration 24
 ```
 
 For a file already stored on the printer, prefer `start`. For a local file, use
 `send`; it starts a temporary local HTTP transfer and does not use the OctoPrint
 upload dialog.
+
+Drying is a separate hardware action and must also have explicit user approval.
+Read the ACE drying status first. On the ACE Pro, do not exceed 55°C or 24 hours
+unless the user supplies a documented, safe alternative. If the purpose is to
+validate a failed print caused by moisture, do not immediately reprint the
+largest known problem file from the still-wet spool; use a short test after at
+least part of the drying cycle.
 
 If a file-check dialog freezes, do not send the file again. Check the stored
 filename with `files` and use `start` only after the printer is idle and the

@@ -30,6 +30,41 @@ class KobraError(RuntimeError):
     """A safe, printer-related failure intended for end users."""
 
 
+ACE_PRO_MAX_TEMPERATURE = 55
+ACE_PRO_MAX_DURATION = 24
+
+
+def build_drying_data(box_id, temperature, duration, status):
+    if status not in (0, 1):
+        raise ValueError("Drying status must be 0 (stop) or 1 (start)")
+    if status == 0:
+        target = 0
+        hours = 0
+    else:
+        target = int(temperature)
+        hours = int(duration)
+        if target < 35 or target > ACE_PRO_MAX_TEMPERATURE:
+            raise ValueError(
+                f"Drying temperature {target} C exceeds ACE Pro maximum of "
+                f"{ACE_PRO_MAX_TEMPERATURE} C"
+            )
+        if hours < 1 or hours > ACE_PRO_MAX_DURATION:
+            raise ValueError(
+                f"Drying duration {hours} h exceeds the 24-hour limit"
+            )
+    return {
+        "multi_color_box": [{
+            "id": box_id,
+            "drying_status": {
+                "status": status,
+                "target_temp": target,
+                "duration": hours,
+                "remain_time": None,
+            },
+        }]
+    }
+
+
 def parse_color(value):
     try:
         color = [int(part.strip()) for part in value.split(",")]
@@ -267,6 +302,18 @@ class LanClient:
                 return value
         raise KobraError(f"Timed out while querying: {attribute}")
 
+    def send_multi_color_box_command(self, action, data):
+        if self.client is None:
+            raise KobraError("The printer connection is not open")
+        payload = {
+            "type": "multiColorBox",
+            "action": action,
+            "timestamp": int(time.time() * 1000),
+            "msgid": str(uuid.uuid4()),
+            "data": data,
+        }
+        self.client.publish(f"{self.base_topic}/multiColorBox", json.dumps(payload), qos=1)
+
     def ensure_free(self):
         info = self.query_and_wait("info")
         if info.get("state") != "free":
@@ -351,7 +398,11 @@ def print_status(client):
             "loaded": slot.get("status") == 5,
             "color": slot.get("color"),
         } for slot in box.get("slots", [])]
-        print(json.dumps({"ace": box.get("id"), "slots": slots}, ensure_ascii=False, indent=2))
+        print(json.dumps({
+            "ace": box.get("id"),
+            "drying_status": box.get("drying_status"),
+            "slots": slots,
+        }, ensure_ascii=False, indent=2))
 
 
 def print_files(client):
@@ -383,6 +434,29 @@ def resolve_material(path, override):
     if override:
         return override, None
     return paint_from_text(read_print_text(path))
+
+
+def run_dry(client, args):
+    ace = client.query_and_wait("multiColorBox", "getInfo", attribute="ace")
+    boxes = ace.get("multi_color_box", [])
+    if not boxes:
+        raise KobraError("No ACE unit was reported")
+    box = boxes[0]
+    if box.get("drying_status", {}).get("status", 0) != 0:
+        raise KobraError("A drying program is already active")
+    slot = next(
+        (item for item in box.get("slots", []) if item.get("index") == args.slot - 1),
+        None,
+    )
+    if slot is None:
+        raise KobraError(f"ACE slot {args.slot} does not exist")
+    data = build_drying_data(box.get("id", 0), args.temperature, args.duration, 1)
+    client.send_multi_color_box_command("setDry", data)
+    status = data["multi_color_box"][0]["drying_status"]
+    print(
+        f"Sent one drying command: ACE {box.get('id', 0)}, slot {args.slot}, "
+        f"{status['target_temp']} C for {status['duration']} h"
+    )
 
 
 def run_start(client, args):
@@ -449,6 +523,17 @@ def build_parser():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("status", help="Read printer, temperature, job, and ACE status")
     commands.add_parser("files", help="List G-code files stored on the printer")
+    dry = commands.add_parser(
+        "dry",
+        help=f"Start ACE Pro drying (max {ACE_PRO_MAX_TEMPERATURE} C, "
+             f"{ACE_PRO_MAX_DURATION} h)",
+    )
+    dry.add_argument("--slot", type=positive_slot, required=True,
+                     help="Slot to dry, numbered from 1")
+    dry.add_argument("--temperature", type=int, required=True,
+                     help=f"Drying temperature in Celsius, up to {ACE_PRO_MAX_TEMPERATURE}")
+    dry.add_argument("--duration", type=int, required=True,
+                     help=f"Drying duration in hours, up to {ACE_PRO_MAX_DURATION}")
     for name, help_text in (
         ("start", "Start a file already stored on the printer"),
         ("send", "Transfer a local G-code file and start it"),
@@ -478,6 +563,8 @@ def main():
             print_status(client)
         elif args.command == "files":
             print_files(client)
+        elif args.command == "dry":
+            run_dry(client, args)
         elif args.command == "start":
             run_start(client, args)
         elif args.command == "send":

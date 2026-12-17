@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+- Added the `dry` command for an ACE Pro drying cycle.
+- Enforced the documented 55°C and 24-hour ACE Pro limits.
+- Added regression tests for payload construction, limits, and rejection of an
+  already active drying program.
+- Included ACE drying status in the read-only `status` output.
+
 ## 0.1.1
 
 - Added `last_project` to the read-only status output.
