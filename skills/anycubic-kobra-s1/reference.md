@@ -72,7 +72,7 @@ returned storage records even while a job was printing.
 
 ```bash
 "${KIMI_SKILL_DIR}/bin/anycubic-kobra" start FILE.gcode \
-  --slot 1 --material PETG-CF --timeout 120
+  --slot 1 --material PETG-CF --timeout 420
 ```
 
 The CLI:
@@ -101,7 +101,7 @@ It was verified on a Kobra S1 running firmware 2.7.2.1.
 
 ```bash
 "${KIMI_SKILL_DIR}/bin/anycubic-kobra" send FILE.gcode \
-  --slot 1 --timeout 120
+  --slot 1 --timeout 420
 ```
 
 `send` first uploads through the signed endpoint, then starts the returned

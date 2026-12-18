@@ -612,7 +612,7 @@ def build_parser():
                              help="Filament material, for example PETG-CF")
         command.add_argument("--paint-color", type=color_argument,
                              help="Model color as R,G,B")
-        command.add_argument("--timeout", type=int, default=120,
+        command.add_argument("--timeout", type=int, default=420,
                              help="Seconds to wait for printing state")
     return parser
 
