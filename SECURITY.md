@@ -23,8 +23,8 @@ so it obtains fresh LAN credentials.
 - MQTT uses TLS on printer port `9883`.
 - The printer certificate is self-signed, so certificate verification and
   hostname verification are disabled for local operation.
-- `send` binds a temporary HTTP server to the local interface that can reach
-  the printer and serves only the selected file.
+- `upload` and `send` connect to the printer's short-lived signed upload URL.
+  No HTTP server is exposed on the client machine.
 
 ## Access control
 

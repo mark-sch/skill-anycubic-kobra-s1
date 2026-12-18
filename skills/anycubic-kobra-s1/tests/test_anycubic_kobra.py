@@ -198,53 +198,80 @@ class SafetyGateTests(unittest.TestCase):
             self.assertIsNone(client.start_data)
 
 
-class SendTransferTests(unittest.TestCase):
-    def test_serves_only_requested_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            directory = Path(tmp)
-            allowed = directory / "model.gcode"
-            denied = directory / "secret.txt"
-            allowed.write_bytes(b"; filament_type = PETG\n")
-            denied.write_bytes(b"do not serve\n")
-            server = k.serve_file(allowed, "127.0.0.1")
-            try:
-                with urllib.request.urlopen(server.url, timeout=5) as response:
-                    self.assertEqual(response.read(), allowed.read_bytes())
-                other_url = f"http://{server.host}:{server.port}/{denied.name}"
-                try:
-                    urllib.request.urlopen(other_url, timeout=5)
-                except urllib.error.HTTPError as error:
-                    error.close()
-                    self.assertEqual(error.code, 404)
-                else:
-                    self.fail("The unlisted file was served")
-            finally:
-                server.close()
+class UploadProtocolTests(unittest.TestCase):
+    def test_builds_multipart_body_with_literal_filename(self):
+        content_type, body = k.build_multipart_body(
+            "Desk bracket (2).gcode",
+            b"; test\nG1 X1\n",
+            "kobra-test-boundary",
+        )
+        self.assertEqual(content_type, "multipart/form-data; boundary=kobra-test-boundary")
+        self.assertTrue(body.startswith(b"--kobra-test-boundary\r\n"))
+        self.assertIn(b'name="filename"', body)
+        self.assertIn(b'Desk bracket (2).gcode', body)
+        self.assertIn(b'name="gcode"; filename="Desk bracket (2).gcode"', body)
+        self.assertIn(b'; test\nG1 X1\n', body)
 
-    def test_send_builds_transfer_metadata(self):
+    def test_accepts_plain_upload_success(self):
+        cases = [
+            (200, b'{"code":200,"data":{"gcode":"part.gcode"}}', "part.gcode"),
+            (200, b'{"code":0}', "requested.gcode"),
+            (200, b'{}', "requested.gcode"),
+        ]
+        for status, body, expected in cases:
+            with self.subTest(body=body):
+                self.assertEqual(k.parse_upload_response(status, body, "requested.gcode"), expected)
+
+    def test_rejects_upload_error(self):
+        with self.assertRaisesRegex(k.KobraError, "refused the upload"):
+            k.parse_upload_response(200, b'{"code":19001}', "requested.gcode")
+
+    def test_send_uses_signed_upload_then_start(self):
+        class UploadClient(FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.uploaded = None
+
+            def upload_file(self, path, filename):
+                self.uploaded = filename
+                return "stored.gcode"
+
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "model.gcode"
             path.write_bytes(b"; filament_type = PETG\n")
-            content = path.read_bytes()
-            server = type("Server", (), {
-                "url": "http://127.0.0.1:8080/model.gcode",
-                "close": lambda self: None,
-            })()
-            original_serve_file = k.serve_file
-            k.serve_file = lambda file_path, address: server
-            client = FakeClient()
-            try:
-                args = argparse.Namespace(file=path, slot=1, material=None,
-                                          paint_color=None, timeout=1)
+            client = UploadClient()
+            args = argparse.Namespace(file=path, slot=1, material=None,
+                                      paint_color=None, timeout=1)
+            with contextlib.redirect_stdout(io.StringIO()):
                 k.run_send(client, args)
-            finally:
-                k.serve_file = original_serve_file
-            self.assertEqual(client.start_data["filetype"], 0)
-            self.assertEqual(client.start_data["url"], server.url)
-            self.assertEqual(client.start_data["md5"], hashlib.md5(
-                content, usedforsecurity=False
-            ).hexdigest())
-            self.assertEqual(client.start_data["filesize"], len(content))
+            self.assertEqual(client.uploaded, "model.gcode")
+            self.assertEqual(client.start_data["filename"], "stored.gcode")
+            self.assertEqual(client.start_data["filetype"], 1)
+            self.assertNotIn("url", client.start_data)
+            self.assertNotIn("md5", client.start_data)
+
+
+class UploadCommandTests(unittest.TestCase):
+    def test_upload_does_not_start_print(self):
+        class UploadClient(FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.uploaded = None
+
+            def upload_file(self, path, filename):
+                self.uploaded = filename
+                return "stored.gcode"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "model.gcode"
+            path.write_bytes(b"; filament_type = PETG\n")
+            client = UploadClient()
+            args = argparse.Namespace(file=path)
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                k.run_upload(client, args)
+            self.assertEqual(client.uploaded, "model.gcode")
+            self.assertIsNone(client.start_data)
+            self.assertIn("stored.gcode", output.getvalue())
 
 
 class StatusOutputTests(unittest.TestCase):

@@ -37,8 +37,9 @@ Commands:
 ```
 
 For a file already stored on the printer, prefer `start`. For a local file, use
-`send`; it starts a temporary local HTTP transfer and does not use the OctoPrint
-upload dialog.
+`send`; it uploads through the printer's signed `gcode_upload` endpoint and
+then starts it without requiring a reverse connection from the printer. Use
+`upload` when only the transfer should be verified.
 
 Drying is a separate hardware action and must also have explicit user approval.
 Read the ACE drying status first. On the ACE Pro, do not exceed 55°C or 24 hours

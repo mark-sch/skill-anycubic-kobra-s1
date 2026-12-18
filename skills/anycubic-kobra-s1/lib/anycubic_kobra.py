@@ -3,15 +3,13 @@
 import argparse
 import base64
 import hashlib
-import http.server
+import http.client
 import json
 import os
 import random
 import re
-import socket
 import ssl
 import string
-import sys
 import threading
 import time
 import urllib.error
@@ -19,7 +17,6 @@ import urllib.parse
 import urllib.request
 import uuid
 import zipfile
-from dataclasses import dataclass
 from pathlib import Path
 
 import paho.mqtt.client as mqtt
@@ -145,53 +142,51 @@ def build_start_data(filename, slot_number, material, paint_color, ams_color, so
     return data
 
 
-def route_address(remote_host):
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        sock.connect((remote_host, 18910))
-        return sock.getsockname()[0]
+def multipart_boundary():
+    return f"------------------------{uuid.uuid4().hex}"
 
 
-@dataclass
-class FileServer:
-    host: str
-    port: int
-    url: str
-    _server: http.server.ThreadingHTTPServer
-    _thread: threading.Thread
+def build_multipart_body(filename, content, boundary=None):
+    boundary = boundary or multipart_boundary()
+    delimiter = f"--{boundary}\r\n".encode()
+    suffix = f"--{boundary}--\r\n".encode()
+    parts = [
+        delimiter
+        + b'Content-Disposition: form-data; name="filename"\r\n\r\n'
+        + filename.encode("utf-8") + b"\r\n",
+        delimiter
+        + b'Content-Disposition: form-data; name="gcode"; filename="'
+        + filename.encode("utf-8") + b'"\r\n'
+        + b"Content-Type: application/octet-stream\r\n\r\n"
+        + content + b"\r\n",
+        suffix,
+    ]
+    return f"multipart/form-data; boundary={boundary}", b"".join(parts)
 
-    def close(self):
-        self._server.shutdown()
-        self._server.server_close()
-        self._thread.join(timeout=5)
 
-
-def serve_file(path, address):
-    target = path.resolve()
-
-    class SingleFileHandler(http.server.BaseHTTPRequestHandler):
-        def log_message(self, fmt, *args):
-            pass
-
-        def do_GET(self):
-            requested = urllib.parse.unquote(
-                urllib.parse.urlparse(self.path).path
-            ).lstrip("/")
-            if requested != target.name:
-                self.send_error(404, "File not found")
-                return
-            content = target.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Content-Length", str(len(content)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(content)
-
-    server = http.server.ThreadingHTTPServer((address, 0), SingleFileHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    url = f"http://{address}:{server.server_address[1]}/{urllib.parse.quote(target.name)}"
-    return FileServer(address, server.server_address[1], url, server, thread)
+def parse_upload_response(status, body, requested_name):
+    if status != 200:
+        raise KobraError(f"The upload endpoint answered HTTP {status}")
+    try:
+        parsed = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        parsed = {}
+    code = parsed.get("code", 200)
+    if code not in (0, 200):
+        raise KobraError(f"The printer refused the upload (code {code})")
+    data = parsed.get("data")
+    stored = data.get("gcode") if isinstance(data, dict) else None
+    extension = Path(requested_name).suffix
+    if (
+        isinstance(stored, str)
+        and 1 < len(stored) <= 200
+        and "/" not in stored
+        and "\\" not in stored
+        and ".." not in stored
+        and stored.endswith(extension)
+    ):
+        return stored
+    return requested_name
 
 
 class LanClient:
@@ -206,6 +201,9 @@ class LanClient:
         self.model_id = None
         self.device_id = None
         self.base_topic = None
+        self.upload_host = None
+        self.upload_port = None
+        self.upload_path = None
 
     @staticmethod
     def _request(url, method="GET"):
@@ -247,6 +245,20 @@ class LanClient:
         self.base_topic = (
             f"anycubic/anycubicCloud/v1/web/printer/{self.model_id}/{self.device_id}"
         )
+
+        upload_url = discovery.get("fileUploadurl")
+        if isinstance(upload_url, str):
+            parsed_upload = urllib.parse.urlparse(upload_url)
+            if (
+                parsed_upload.scheme == "http"
+                and parsed_upload.hostname is not None
+                and parsed_upload.hostname.lower() == self.host.lower()
+            ):
+                self.upload_host = parsed_upload.hostname
+                self.upload_port = parsed_upload.port or 80
+                self.upload_path = parsed_upload.path
+                if parsed_upload.query:
+                    self.upload_path += f"?{parsed_upload.query}"
 
         self.client = mqtt.Client(
             callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
@@ -320,6 +332,43 @@ class LanClient:
             "data": data,
         }
         self.client.publish(f"{self.base_topic}/multiColorBox", json.dumps(payload), qos=1)
+
+    def upload_file(self, path, filename):
+        if self.upload_path is None:
+            raise KobraError("The printer does not announce a signed upload endpoint")
+        content = path.read_bytes()
+        boundary = f"kobra-{uuid.uuid4().hex}"
+        content_type, body = build_multipart_body(filename, content, boundary)
+        connection = http.client.HTTPConnection(
+            self.upload_host, self.upload_port, timeout=60
+        )
+        try:
+            connection.request(
+                "POST",
+                self.upload_path,
+                body=body,
+                headers={
+                    "Content-Type": content_type,
+                    "Content-Length": str(len(body)),
+                    "X-File-Length": str(len(content)),
+                    "User-Agent": "AnycubicSlicerNext/2.0.0.5",
+                    "Accept": "*/*",
+                    "X-BBL-Client-Name": "AnycubicSlicerNext",
+                    "X-BBL-Client-Type": "slicer",
+                    "X-BBL-Client-Version": "02.00.00.05",
+                    "X-BBL-Device-ID": str(uuid.uuid4()),
+                    "X-BBL-Language": "en-US",
+                    "X-BBL-OS-Type": "linux",
+                    "X-BBL-OS-Version": "Arch Linux",
+                    "Connection": "close",
+                },
+            )
+            response = connection.getresponse()
+            answer = response.read(4096)
+            status = response.status
+        finally:
+            connection.close()
+        return parse_upload_response(status, answer, filename)
 
     def ensure_free(self):
         info = self.query_and_wait("info")
@@ -468,6 +517,15 @@ def run_dry(client, args):
     )
 
 
+def run_upload(client, args):
+    path = args.file.resolve()
+    if not path.is_file():
+        raise KobraError(f"File not found: {path}")
+    client.ensure_free()
+    stored = client.upload_file(path, path.name)
+    print(f"Uploaded without starting: {stored}")
+
+
 def run_start(client, args):
     client.ensure_free()
     ace = client.query_and_wait("multiColorBox", "getInfo", attribute="ace")
@@ -497,21 +555,12 @@ def run_send(client, args):
     slot = select_slot(ace, args.slot)
     material, detected_color = resolve_material(path, args.material)
     paint_color = args.paint_color or detected_color or slot.get("color") or [255, 255, 255]
-    content = path.read_bytes()
-    server = serve_file(path, route_address(client.host))
-    try:
-        source = {
-            "url": server.url,
-            "md5": hashlib.md5(content, usedforsecurity=False).hexdigest(),
-            "filesize": len(content),
-            "filetype": 0,
-        }
-        data = build_start_data(
-            path.name, args.slot, material, paint_color, slot.get("color"), source
-        )
-        client.start_and_monitor(data, args.timeout)
-    finally:
-        server.close()
+    stored = client.upload_file(path, path.name)
+    print(f"Uploaded to printer storage: {stored}")
+    data = build_start_data(
+        stored, args.slot, material, paint_color, slot.get("color"), {}
+    )
+    client.start_and_monitor(data, args.timeout)
 
 
 def resolve_host(args):
@@ -532,6 +581,11 @@ def build_parser():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("status", help="Read printer, temperature, job, and ACE status")
     commands.add_parser("files", help="List G-code files stored on the printer")
+    upload = commands.add_parser(
+        "upload",
+        help="Transfer a local G-code file through the signed LAN upload endpoint",
+    )
+    upload.add_argument("file", type=Path, help="Local .gcode file")
     dry = commands.add_parser(
         "dry",
         help=f"Start ACE Pro drying (max {ACE_PRO_MAX_TEMPERATURE} C, "
@@ -572,6 +626,8 @@ def main():
             print_status(client)
         elif args.command == "files":
             print_files(client)
+        elif args.command == "upload":
+            run_upload(client, args)
         elif args.command == "dry":
             run_dry(client, args)
         elif args.command == "start":

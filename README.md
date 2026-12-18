@@ -11,8 +11,8 @@ access and it does not store short-lived printer credentials.
 - read-only printer status, last finished job, and ACE filament inspection;
 - list stored print files;
 - start a stored file with an explicit ACE slot mapping;
-- transfer a local G-code file and start it without the manual “Open file”
-  workflow;
+- transfer a local G-code file through the printer's signed upload endpoint;
+- start a freshly transferred file without the manual “Open file” workflow;
 - start ACE Pro drying within its documented 55°C and 24-hour limits;
 - safety gates that refuse to start while the printer is busy;
 - English help text, errors, examples, and tests.
@@ -58,6 +58,7 @@ export ANYCUBIC_KOBRA_HOST=192.168.0.10
 "$CLI" status
 "$CLI" files
 "$CLI" start model.gcode --slot 1 --material PETG-CF
+"$CLI" upload model.gcode
 "$CLI" send model.gcode --slot 1
 "$CLI" dry --slot 1 --temperature 55 --hours 24
 ```
@@ -82,6 +83,8 @@ python3 -m venv .venv
 
 - Do not print carbon-filled or glass-filled filament through a brass nozzle.
 - Confirm the physical spool and ACE slot before `start` or `send`.
+- The upload endpoint sends directly to the printer; no PC web server or reverse
+  proxy is required.
 - If the file-check dialog hangs, do not upload again; check status and start
   the already stored file.
 - A 10133 error means the file profile is wrong or incomplete: re-slice using

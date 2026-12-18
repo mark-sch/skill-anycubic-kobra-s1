@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Replaced URL-download transfers with the printer's signed upload endpoint.
+- Added an `upload` command that transfers without starting a print.
+- Added the exact multipart framing and `X-BBL-*` headers required by the
+  printer and verified the transport on a Kobra S1.
+- Removed the temporary client-side HTTP server and its subnet dependency.
+
 ## 0.2.1
 
 - Changed the drying command to an explicit `--hours` argument.

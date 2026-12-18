@@ -85,6 +85,18 @@ The CLI:
 
 The slot argument is one-based; `--slot 1` maps to `ams_index = 0`.
 
+### Transfer a local file without printing
+
+```bash
+"${KIMI_SKILL_DIR}/bin/anycubic-kobra" upload FILE.gcode
+```
+
+This POSTs directly to the printer's signed `gcode_upload` endpoint. It does
+not start a print and does not require the printer to connect back to the PC.
+The endpoint expects multipart fields `filename` and `gcode`, an
+`X-File-Length` header, and the `X-BBL-*` headers used by Anycubic Slicer Next.
+It was verified on a Kobra S1 running firmware 2.7.2.1.
+
 ### Send a local file and start it
 
 ```bash
@@ -92,14 +104,15 @@ The slot argument is one-based; `--slot 1` maps to `ams_index = 0`.
   --slot 1 --timeout 120
 ```
 
-`send` supports a plain `.gcode` file or a sliced `.gcode.3mf` archive. It
-reads `paint_info` when present, otherwise it falls back to `filament_type`;
-if neither can be detected, pass `--material`. It then serves the file from
-the local machine over HTTP, sends the printer a URL, MD5, and byte count, and
-monitors the start.
+`send` first uploads through the signed endpoint, then starts the returned
+printer-side filename with the selected ACE mapping. It reads `paint_info` when
+present, otherwise it falls back to `filament_type`; if neither can be detected,
+pass `--material`. This route intentionally starts immediately; the printer will
+not show the manual “Open file” menu.
 
-This route bypasses the problematic OctoPrint upload path. It intentionally
-starts immediately; the printer will not show the manual “Open file” menu.
+The earlier URL-download transport is not used because the printer must initiate
+a connection back to the PC. It fails between isolated local subnets with error
+10105. The signed upload works independently of those two subnets.
 
 ## Printer state values
 
