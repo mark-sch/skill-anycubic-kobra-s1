@@ -274,6 +274,27 @@ class UploadCommandTests(unittest.TestCase):
             self.assertIn("stored.gcode", output.getvalue())
 
 
+class PreflightTests(unittest.TestCase):
+    def ace(self, material="PETG"):
+        return {"multi_color_box": [{
+            "id": 0,
+            "drying_status": {"status": 0},
+            "slots": [{"index": 0, "status": 5, "type": material, "color": [1, 2, 3]}],
+        }]}
+
+    def test_rejects_slot_without_material(self):
+        client = FakeClient()
+        client.ace = self.ace("")
+        with self.assertRaisesRegex(k.KobraError, "does not report a material"):
+            k.require_loaded_slot(client, 1)
+
+    def test_accepts_slot_with_material(self):
+        client = FakeClient()
+        client.ace = self.ace("PETG")
+        slot = k.require_loaded_slot(client, 1)
+        self.assertEqual(slot["type"], "PETG")
+
+
 class StatusOutputTests(unittest.TestCase):
     def test_status_includes_last_project(self):
         class FakeStatusClient:

@@ -117,6 +117,20 @@ def paint_from_text(text):
     raise ValueError("Material could not be detected; pass --material")
 
 
+def require_loaded_slot(client, slot_number, attempts=3, delay=3):
+    slot = None
+    for _ in range(attempts):
+        ace = client.query_and_wait("multiColorBox", "getInfo", attribute="ace")
+        slot = select_slot(ace, slot_number)
+        if slot.get("type"):
+            return slot
+        time.sleep(delay)
+    raise KobraError(
+        f"ACE slot {slot_number} does not report a material; check the ACE "
+        "connection before starting"
+    )
+
+
 def build_start_data(filename, slot_number, material, paint_color, ams_color, source):
     data = {
         "taskid": "-1",
@@ -535,7 +549,7 @@ def run_start(client, args):
         {"path": "/", "keyword": "", "page_num": 1, "page_size": 20},
         attribute="files",
     )
-    slot = select_slot(ace, args.slot)
+    slot = require_loaded_slot(client, args.slot)
     stored = {record.get("filename") for record in files.get("records", [])}
     if args.filename not in stored:
         raise KobraError("The file is not available in printer storage")
@@ -551,8 +565,7 @@ def run_send(client, args):
     if not path.is_file():
         raise KobraError(f"File not found: {path}")
     client.ensure_free()
-    ace = client.query_and_wait("multiColorBox", "getInfo", attribute="ace")
-    slot = select_slot(ace, args.slot)
+    slot = require_loaded_slot(client, args.slot)
     material, detected_color = resolve_material(path, args.material)
     paint_color = args.paint_color or detected_color or slot.get("color") or [255, 255, 255]
     stored = client.upload_file(path, path.name)

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Added an ACE preflight check before `start` and `send`: the selected slot must
+  report a material type, retried briefly to tolerate transient ACE reports.
+- This prevents starting a job into the printer state that previously produced
+  error 10409 with an unrecognized ACE unit.
+
 ## 0.3.0
 
 - Replaced URL-download transfers with the printer's signed upload endpoint.

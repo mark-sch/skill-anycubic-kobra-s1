@@ -79,6 +79,8 @@ The CLI:
 
 1. confirms the printer is free;
 2. confirms the slot reports loaded status `5`;
+3. confirms the slot reports a material type, retrying briefly if the ACE has
+   not finished identifying the cartridge after a reboot or reconnect;
 3. confirms the filename exists in printer storage;
 4. sends exactly one `print/start` command;
 5. waits for `preheating` or `printing`.
